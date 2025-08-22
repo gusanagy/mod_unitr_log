@@ -1,0 +1,4 @@
+# ninja log v5
+0	6483	1753913490521215065	/home/pdi5060ti/Documentos/UniTR/build/temp.linux-x86_64-cpython-38/pcdet/ops/iou3d_nms/src/iou3d_cpu.o	c4a5b2e20d47653
+0	7170	1753913491208198720	/home/pdi5060ti/Documentos/UniTR/build/temp.linux-x86_64-cpython-38/pcdet/ops/iou3d_nms/src/iou3d_nms.o	8c9ef0af916e81c2
+0	11119	1753913495151104905	/home/pdi5060ti/Documentos/UniTR/build/temp.linux-x86_64-cpython-38/pcdet/ops/iou3d_nms/src/iou3d_nms_api.o	1ee583240198ed2e
