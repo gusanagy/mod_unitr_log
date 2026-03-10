@@ -1,0 +1,34 @@
+data/*
+
+# Ignore large map images that exceed GitHub limits
+maps/*
+
+# Model weights and large binary artifacts
+*.pth
+*.pt
+*.ckpt
+*.bin
+tools/unitr_mapseg.pth
+
+# Build and caches
+build/
+dist/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+
+
+# archives/backups
+*.zip
+*.tar.gz
+*.tgz
+
+tools/unitr_mapseg.pth
+data/bev_dataset/*
+data/bev_dataset/.git
+maps/
+*.png
+*.jpg
+data/bev_dataset/
+data/
