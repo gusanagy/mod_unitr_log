@@ -1,6 +1,59 @@
 import torch
 import torch.nn as nn
-from pcdet.ops.pointnet2.pointnet2_stack.pointnet2_utils import three_nn
+import os
+
+try:
+    from pcdet.ops.pointnet2.pointnet2_stack.pointnet2_utils import three_nn as three_nn_cuda
+except Exception:
+    three_nn_cuda = None
+    print('Can not import pointnet2 three_nn, using torch fallback')
+
+
+def three_nn(unknown, unknown_batch_cnt, known, known_batch_cnt):
+    """three_nn wrapper with CUDA op when available, torch fallback otherwise."""
+    if three_nn_cuda is not None and unknown.is_cuda and known.is_cuda:
+        return three_nn_cuda(unknown, unknown_batch_cnt, known, known_batch_cnt)
+
+    assert unknown.dim() == 2 and unknown.shape[1] == 3
+    assert known.dim() == 2 and known.shape[1] == 3
+
+    unknown_cnt = unknown_batch_cnt.detach().cpu().tolist()
+    known_cnt = known_batch_cnt.detach().cpu().tolist()
+    assert len(unknown_cnt) == len(known_cnt)
+
+    dist_list = []
+    idx_list = []
+    u_start, k_start = 0, 0
+    chunk_size = int(os.getenv('UNITR_THREE_NN_CHUNK', '128'))
+    for u_cnt, k_cnt in zip(unknown_cnt, known_cnt):
+        cur_unknown = unknown[u_start:u_start + u_cnt]
+        cur_known = known[k_start:k_start + k_cnt]
+        if k_cnt <= 0:
+            cur_dist = torch.full((u_cnt, 3), float('inf'), device=unknown.device, dtype=unknown.dtype)
+            cur_idx = torch.zeros((u_cnt, 3), device=unknown.device, dtype=torch.int32)
+        else:
+            dist_chunks = []
+            idx_chunks = []
+            k = min(3, k_cnt)
+            for s in range(0, u_cnt, chunk_size):
+                e = min(s + chunk_size, u_cnt)
+                cur_pair_dist = torch.cdist(cur_unknown[s:e].unsqueeze(0), cur_known.unsqueeze(0), p=2).squeeze(0)
+                chunk_dist, chunk_idx_local = torch.topk(cur_pair_dist, k=k, dim=1, largest=False, sorted=True)
+                if k < 3:
+                    chunk_dist = torch.cat([chunk_dist, chunk_dist[:, -1:].repeat(1, 3 - k)], dim=1)
+                    chunk_idx_local = torch.cat([chunk_idx_local, chunk_idx_local[:, -1:].repeat(1, 3 - k)], dim=1)
+                dist_chunks.append(chunk_dist)
+                idx_chunks.append(chunk_idx_local)
+
+            cur_dist = torch.cat(dist_chunks, dim=0)
+            cur_idx = (torch.cat(idx_chunks, dim=0) + k_start).to(torch.int32)
+
+        dist_list.append(cur_dist)
+        idx_list.append(cur_idx)
+        u_start += u_cnt
+        k_start += k_cnt
+
+    return torch.cat(dist_list, dim=0), torch.cat(idx_list, dim=0)
 
 def get_points(pc_range, sample_num, space_shape, coords=None):
     '''Generate points in specified range or voxels

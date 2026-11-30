@@ -1,0 +1,166 @@
+CLASS_NAMES: ['carga', 'estrutura', 'humano', 'maquina', 'navegavel', 'obstrucao']
+
+DATA_CONFIG:
+    _BASE_CONFIG_: ../dataset_configs/bev_record_multimodal_map_dataset.yaml
+    POINT_CLOUD_RANGE: [-75.2, -75.2, -5.0, 75.2, 75.2, 3.0]
+
+MODEL:
+    NAME: UniTRMAP
+
+    MM_BACKBONE:
+      NAME: UniTR
+      PATCH_EMBED:
+        in_channels: 3
+        image_size: [256, 704]
+        embed_dims: 128
+        patch_size: 8
+        patch_norm: True
+        norm_cfg: {'type': 'LN'}
+
+      IMAGE_INPUT_LAYER:
+        sparse_shape: [32, 88, 1]
+        d_model: [128]
+        set_info: [[90, 4]]
+        window_shape: [[30, 30, 1]]
+        hybrid_factor: [1, 1, 1]
+        shifts_list: [[[0, 0, 0], [15, 15, 0]]]
+        input_image: True
+
+      LIDAR_INPUT_LAYER:
+        sparse_shape: [376, 376, 1]
+        d_model: [128]
+        set_info: [[90, 4]]
+        window_shape: [[30, 30, 1]]
+        hybrid_factor: [1, 1, 1]
+        shifts_list: [[[0, 0, 0], [15, 15, 0]]]
+
+      set_info: [[90, 4]]
+      d_model: [128]
+      nhead: [8]
+      dim_feedforward: [256]
+      dropout: 0.0
+      activation: gelu
+      checkpoint_blocks: [0, 1, 2, 3]
+      layer_cfg: {'use_bn': False, 'split_ffn': True, 'split_residual': True}
+
+      FUSE_BACKBONE:
+        IMAGE2LIDAR:
+          block_start: 3
+          block_end: 4
+          point_cloud_range: [-75.2, -75.2, -10.0, 75.2, 75.2, 10.0]
+          voxel_size: [0.4, 0.4, 20.0]
+          sample_num: 20
+          image2lidar_layer:
+            sparse_shape: [376, 376, 1]
+            d_model: [128]
+            set_info: [[90, 1]]
+            window_shape: [[30, 30, 1]]
+            hybrid_factor: [1, 1, 1]
+            shifts_list: [[[0, 0, 0], [15, 15, 0]]]
+            expand_max_voxels: 10
+        LIDAR2IMAGE:
+          block_start: 1
+          block_end: 3
+          point_cloud_range: [-75.2, -75.2, -5.0, 75.2, 75.2, 3.0]
+          voxel_size: [0.4, 0.4, 8.0]
+          sample_num: 1
+          lidar2image_layer:
+            sparse_shape: [96, 264, 3]
+            d_model: [128]
+            set_info: [[90, 2]]
+            window_shape: [[30, 30, 1]]
+            hybrid_factor: [1, 1, 1]
+            shifts_list: [[[0, 0, 0], [15, 15, 0]]]
+            expand_max_voxels: 30
+      out_indices: [0, 1, 2, 3]
+
+    NECK:
+      NAME: GeneralizedLSSFPN
+      IN_CHANNELS: [128, 128, 128, 128]
+      OUT_CHANNELS: 256
+      START_LEVEL: 0
+      END_LEVEL: -1
+      NUM_OUTS: 4
+      USE_BIAS: True
+      ALIGN_CORNERS: True
+
+    VTRANSFORM:
+      NAME: LSSTransform
+      IMAGE_SIZE: [256, 704]
+      IN_CHANNEL: 256
+      OUT_CHANNEL: 80
+      FEATURE_SIZE: [32, 88]
+      XBOUND: [-75.2, 75.2, 0.4]
+      YBOUND: [-75.2, 75.2, 0.4]
+      ZBOUND: [-10.0, 10.0, 20.0]
+      DBOUND: [1.0, 80.0, 0.5]
+      DOWNSAMPLE: 1
+
+    FUSER:
+      NAME: ConvFuser
+      IN_CHANNEL: 208
+      OUT_CHANNEL: 128
+
+    VFE:
+      NAME: DynPillarVFE
+      WITH_DISTANCE: False
+      USE_ABSLOTE_XYZ: True
+      USE_NORM: True
+      NUM_FILTERS: [128, 128]
+
+    MAP_TO_BEV:
+      NAME: PointPillarScatter3d
+      INPUT_SHAPE: [376, 376, 1]
+      NUM_BEV_FEATURES: 128
+
+    BACKBONE_2D:
+      NAME: BaseBEVResBackbone
+      LAYER_NUMS: [1, 2, 2, 2]
+      LAYER_STRIDES: [1, 2, 2, 2]
+      NUM_FILTERS: [128, 128, 256, 256]
+      UPSAMPLE_STRIDES: [0.5, 1, 2, 4]
+      NUM_UPSAMPLE_FILTERS: [128, 128, 128, 128]
+
+    DENSE_HEAD:
+        CLASS_AGNOSTIC: False
+        NAME: BEVSegmentationHead
+        GRID_TRANSFORM:
+          INPUT_SCOPE: [[-75.2, 75.2, 0.8], [-75.2, 75.2, 0.8]]
+          OUTPUT_SCOPE: [[-75.0, 75.0, 0.5], [-75.0, 75.0, 0.5]]
+        LOSS_CONFIG:
+          gamma: 2.0
+          alpha: -1
+
+    POST_PROCESSING:
+        RECALL_THRESH_LIST: [0.3, 0.5, 0.7]
+        SCORE_THRESH: 0.1
+        OUTPUT_RAW_SCORE: False
+        EVAL_METRIC: kitti
+        NMS_CONFIG:
+            MULTI_CLASSES_NMS: True
+            NMS_TYPE: nms_gpu
+            NMS_THRESH: 0.2
+            NMS_PRE_MAXSIZE: 1000
+            NMS_POST_MAXSIZE: 30
+
+OPTIMIZATION:
+    BATCH_SIZE_PER_GPU: 1
+    NUM_EPOCHS: 20
+
+    OPTIMIZER: adam_onecycle
+    LR: 0.001
+    WEIGHT_DECAY: 0.03
+    MOMENTUM: 0.9
+
+    MOMS: [0.95, 0.85]
+    PCT_START: 0.4
+    DIV_FACTOR: 10
+    DECAY_STEP_LIST: [35, 45]
+    LR_DECAY: 0.1
+    LR_CLIP: 0.0000001
+
+    LR_WARMUP: False
+    WARMUP_EPOCH: 1
+
+    GRAD_NORM_CLIP: 10
+    LOSS_SCALE_FP16: 32

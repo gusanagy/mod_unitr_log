@@ -1,7 +1,7 @@
-CLASS_NAMES: ['Vehicle', 'Pedestrian', 'Cyclist']
+CLASS_NAMES: ['carga', 'estrutura', 'humano', 'maquina', 'navegavel', 'obstrucao']
 
 DATA_CONFIG:
-    _BASE_CONFIG_: cfgs/dataset_configs/custom_dataset.yaml
+    _BASE_CONFIG_: cfgs/dataset_configs/bev_record_dataset.yaml
 
 
 MODEL:
@@ -37,30 +37,60 @@ MODEL:
 
         ANCHOR_GENERATOR_CONFIG: [
             {
-                'class_name': 'Vehicle',
-                'anchor_sizes': [[3.9, 1.6, 1.56]],
+                'class_name': 'carga',
+                'anchor_sizes': [[1.5, 1.4, 1.25]],
                 'anchor_rotations': [0, 1.57],
-                'anchor_bottom_heights': [0],
-                'align_center': False,
-                'feature_map_stride': 8,
-                'matched_threshold': 0.55,
-                'unmatched_threshold': 0.4
-            },
-            {
-                'class_name': 'Pedestrian',
-                'anchor_sizes': [[0.8, 0.6, 1.73]],
-                'anchor_rotations': [0, 1.57],
-                'anchor_bottom_heights': [0],
+                'anchor_bottom_heights': [0.02],
                 'align_center': False,
                 'feature_map_stride': 8,
                 'matched_threshold': 0.5,
                 'unmatched_threshold': 0.35
             },
             {
-                'class_name': 'Cyclist',
-                'anchor_sizes': [[1.76, 0.6, 1.73]],
+                'class_name': 'estrutura',
+                'anchor_sizes': [[3.7, 8.0, 8.3]],
                 'anchor_rotations': [0, 1.57],
-                'anchor_bottom_heights': [0],
+                'anchor_bottom_heights': [-2.24],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.55,
+                'unmatched_threshold': 0.4
+            },
+            {
+                'class_name': 'humano',
+                'anchor_sizes': [[1.9, 0.9, 1.0]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [0.9],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.45,
+                'unmatched_threshold': 0.3
+            },
+            {
+                'class_name': 'maquina',
+                'anchor_sizes': [[3.2, 4.8, 5.0]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-0.58],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.55,
+                'unmatched_threshold': 0.4
+            },
+            {
+                'class_name': 'navegavel',
+                'anchor_sizes': [[0.5, 11.5, 4.0]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-1.69],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.45,
+                'unmatched_threshold': 0.3
+            },
+            {
+                'class_name': 'obstrucao',
+                'anchor_sizes': [[2.2, 4.5, 2.2]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [0.92],
                 'align_center': False,
                 'feature_map_stride': 8,
                 'matched_threshold': 0.5,

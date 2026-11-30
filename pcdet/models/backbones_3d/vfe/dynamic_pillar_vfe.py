@@ -130,8 +130,8 @@ class DynamicPillarVFE(VFETemplate):
         
         # generate voxel coordinates
         unq_coords = unq_coords.int()
-        voxel_coords = torch.stack((unq_coords // self.scale_xy,
-                                   (unq_coords % self.scale_xy) // self.scale_y,
+        voxel_coords = torch.stack((torch.div(unq_coords, self.scale_xy, rounding_mode='trunc'),
+                                   torch.div((unq_coords % self.scale_xy), self.scale_y, rounding_mode='trunc'),
                                    unq_coords % self.scale_y,
                                    torch.zeros(unq_coords.shape[0]).to(unq_coords.device).int()
                                    ), dim=1)
@@ -229,8 +229,8 @@ class DynamicPillarVFESimple2D(VFETemplate):
 
         # generate voxel coordinates
         unq_coords = unq_coords.int()
-        pillar_coords = torch.stack((unq_coords // self.scale_xy,
-                                     (unq_coords % self.scale_xy) // self.scale_y,
+        pillar_coords = torch.stack((torch.div(unq_coords, self.scale_xy, rounding_mode='trunc'),
+                                     torch.div((unq_coords % self.scale_xy), self.scale_y, rounding_mode='trunc'),
                                      unq_coords % self.scale_y,
                                      ), dim=1)
         pillar_coords = pillar_coords[:, [0, 2, 1]]

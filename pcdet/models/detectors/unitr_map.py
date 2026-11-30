@@ -127,9 +127,10 @@ class UniTRMAP(Detector3DTemplate):
             return ret_dict, tb_dict, disp_dict
         else:
             ret_dict = [{
+                'frame_id': frame_id,
                 'masks_bev': masks_bev,
                 'gt_masks_bev': gt_masks_bev
-            } for masks_bev,gt_masks_bev in zip(batch_dict['masks_bev'],batch_dict['gt_masks_bev'])]
+            } for frame_id, masks_bev,gt_masks_bev in zip(batch_dict['frame_id'], batch_dict['masks_bev'],batch_dict['gt_masks_bev'])]
             return ret_dict
 
     def get_training_loss(self,batch_dict):

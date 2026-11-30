@@ -5,8 +5,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PCD_DIR="$ROOT_DIR/data/record_2025-10-15_09-54-30/pointclouds/velodyne_points/data"
-FRAME_LIST="$ROOT_DIR/data/record_2025-10-15_09-54-30/pointclouds/frame_list.txt"
+PCD_DIR="$ROOT_DIR/data/bev_dataset/record_2025-10-15_09-54-30/annotations/pointclouds/velodyne_points"
+FRAME_LIST="$ROOT_DIR/data/bev_dataset/record_2025-10-15_09-54-30/annotations/pointclouds/frame_list.txt"
 OUT_DIR="$ROOT_DIR/data/bev_dataset/record_2025-10-15_09-54-30/points"
 
 mkdir -p "$OUT_DIR"

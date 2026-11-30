@@ -1,4 +1,5 @@
 import os
+from collections import OrderedDict
 
 import torch
 import tqdm
@@ -26,6 +27,7 @@ def train_one_epoch(model, optimizer, train_loader, model_func, lr_scheduler, ac
         batch_time = common_utils.AverageMeter()
         forward_time = common_utils.AverageMeter()
         losses_m = common_utils.AverageMeter()
+        epoch_tb_meters = OrderedDict()
         # for transfusion
         heatmap_loss_disp = common_utils.AverageMeter()
         bbox_loss_disp = common_utils.AverageMeter()
@@ -94,6 +96,10 @@ def train_one_epoch(model, optimizer, train_loader, model_func, lr_scheduler, ac
             forward_time.update(avg_forward_time)
             batch_time.update(avg_batch_time)
             losses_m.update(loss.item() , batch_size)
+            for key, val in tb_dict.items():
+                if key not in epoch_tb_meters:
+                    epoch_tb_meters[key] = common_utils.AverageMeter()
+                epoch_tb_meters[key].update(float(val), batch_size)
             if 'loss_heatmap' in list(tb_dict.keys()) and 'loss_cls' in list(tb_dict.keys()):
                 heatmap_loss_disp.update(tb_dict['loss_heatmap'])
                 cls_loss_disp.update(tb_dict['loss_cls'])
@@ -176,11 +182,14 @@ def train_one_epoch(model, optimizer, train_loader, model_func, lr_scheduler, ac
                     stop_line_loss_disp.reset()
                     carpark_loss_disp.reset()
                     divider_loss_disp.reset()
-            else:                
-                pbar.update()
-                pbar.set_postfix(dict(total_it=accumulated_iter))
+            else:
                 tbar.set_postfix(disp_dict)
-                # tbar.refresh()
+            pbar.update()
+            pbar.set_postfix(dict(
+                total_it=accumulated_iter,
+                loss=f'{losses_m.avg:.4f}',
+                lr=f'{cur_lr:.3e}'
+            ))
 
             if tb_log is not None:
                 tb_log.add_scalar('train/loss', loss, accumulated_iter)
@@ -200,7 +209,17 @@ def train_one_epoch(model, optimizer, train_loader, model_func, lr_scheduler, ac
                 
     if rank == 0:
         pbar.close()
-    return accumulated_iter
+        epoch_metrics = OrderedDict()
+        epoch_metrics['loss'] = float(losses_m.avg)
+        epoch_metrics['lr'] = float(cur_lr)
+        epoch_metrics['data_time'] = float(data_time.avg)
+        epoch_metrics['forward_time'] = float(forward_time.avg)
+        epoch_metrics['batch_time'] = float(batch_time.avg)
+        for key, meter in epoch_tb_meters.items():
+            epoch_metrics[key] = float(meter.avg)
+    else:
+        epoch_metrics = None
+    return accumulated_iter, epoch_metrics
 
 
 def train_model(model, optimizer, train_loader, model_func, lr_scheduler, optim_cfg,
@@ -209,6 +228,7 @@ def train_model(model, optimizer, train_loader, model_func, lr_scheduler, optim_
                 merge_all_iters_to_one_epoch=False, use_amp=False,
                 use_logger_to_record=False, logger=None, logger_iter_interval=None, ckpt_save_time_interval=None, show_gpu_stat=False, cfg=None):
     accumulated_iter = start_iter
+    epoch_history = []
 
     # use for disable data augmentation hook
     hook_config = cfg.get('HOOK', None) 
@@ -233,7 +253,7 @@ def train_model(model, optimizer, train_loader, model_func, lr_scheduler, optim_
                 cur_scheduler = lr_scheduler
             
             augment_disable_flag = disable_augmentation_hook(hook_config, dataloader_iter, total_epochs, cur_epoch, cfg, augment_disable_flag, logger)
-            accumulated_iter = train_one_epoch(
+            accumulated_iter, epoch_metrics = train_one_epoch(
                 model, optimizer, train_loader, model_func,
                 lr_scheduler=cur_scheduler,
                 accumulated_iter=accumulated_iter, optim_cfg=optim_cfg,
@@ -252,6 +272,14 @@ def train_model(model, optimizer, train_loader, model_func, lr_scheduler, optim_
 
             # save trained model
             trained_epoch = cur_epoch + 1
+            if rank == 0 and epoch_metrics is not None:
+                epoch_metrics['epoch'] = int(trained_epoch)
+                epoch_metrics['accum_iter'] = int(accumulated_iter)
+                epoch_history.append(epoch_metrics)
+                tbar.set_postfix(dict(
+                    epoch_loss=f"{epoch_metrics.get('loss', 0.0):.4f}",
+                    lr=f"{epoch_metrics.get('lr', 0.0):.3e}"
+                ))
             if trained_epoch % ckpt_save_interval == 0 and rank == 0:
 
                 ckpt_list = glob.glob(str(ckpt_save_dir / 'checkpoint_epoch_*.pth'))
@@ -265,6 +293,7 @@ def train_model(model, optimizer, train_loader, model_func, lr_scheduler, optim_
                 save_checkpoint(
                     checkpoint_state(model, optimizer, trained_epoch, accumulated_iter), filename=ckpt_name,
                 )
+    return epoch_history
 
 
 def model_state_to_cpu(model_state):

@@ -1,34 +1,46 @@
-data/*
+# =============================================================================
+# UniTR — .gitignore
+# =============================================================================
 
-# Ignore large map images that exceed GitHub limits
-maps/*
+# --- Dados de treinamento/avaliação ---
+data/
 
-# Model weights and large binary artifacts
+# --- Mapas ---
+maps/
+
+# --- Pesos e checkpoints ---
 *.pth
 *.pt
 *.ckpt
 *.bin
-tools/unitr_mapseg.pth
 
-# Build and caches
+# --- Saídas de experimentos (logs, checkpoints, plots) ---
+output/
+
+# --- Visualizações de debug ---
+debug_vis/
+
+# --- Build e cache Python ---
 build/
 dist/
 *.egg-info/
 __pycache__/
 .pytest_cache/
 .mypy_cache/
+*.pyc
+*.pyo
 
-
-# archives/backups
+# --- Arquivos de compressão ---
 *.zip
 *.tar.gz
 *.tgz
 
-tools/unitr_mapseg.pth
-data/bev_dataset/*
-data/bev_dataset/.git
-maps/
-*.png
-*.jpg
-data/bev_dataset/
-data/
+# --- Variáveis de ambiente locais (Docker) ---
+docker/.env
+
+# --- Arquivos de IDE / editores ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*.so

@@ -1,0 +1,115 @@
+# =============================================================================
+# docker-compose.yml — UniTR
+#
+# Uso rápido:
+#   cp docker/.env.example docker/.env   # configure seus caminhos
+#   EXTRA_TAG=exp_v1 docker compose -f docker/docker-compose.yml up train
+#
+# Serviços disponíveis: train | finetune | eval | shell
+# =============================================================================
+
+version: "3.8"
+
+# Bloco base compartilhado por todos os serviços
+x-unitr-base: &unitr-base
+  image: unitr:latest
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            device_ids: ["${GPUS:-0}"]
+            capabilities: [gpu]
+  environment:
+    - NVIDIA_VISIBLE_DEVICES=${GPUS:-0}
+    - CUDA_VISIBLE_DEVICES=${GPUS:-0}
+    - UNITR_THREE_NN_CHUNK=${UNITR_THREE_NN_CHUNK:-64}
+  volumes:
+    # Dados do dataset (read-only dentro do container)
+    - ${DATA_DIR:-../data}:/workspace/unitr/data:ro
+    # Pesos pretrained (read-only)
+    - ${WEIGHTS_DIR:-../weights}:/workspace/unitr/weights:ro
+    # Saídas de experimentos (leitura e escrita)
+    - ${OUTPUT_DIR:-../output}:/workspace/unitr/output
+    # Imagens de debug
+    - ${DEBUG_DIR:-../debug_vis}:/workspace/unitr/debug_vis
+  ipc: host
+  shm_size: "8gb"
+  working_dir: /workspace/unitr
+
+# ---------------------------------------------------------------------------
+# Serviços
+# ---------------------------------------------------------------------------
+
+services:
+
+  # Treino do zero
+  train:
+    <<: *unitr-base
+    command: >
+      bash tools/scripts/train_bev_unitr.sh
+        --cfg ${CFG:-tools/cfgs/custom_models/bev_record_unitr.yaml}
+        --epochs ${EPOCHS:-30}
+        --batch-size ${BATCH_SIZE:-1}
+        --workers ${WORKERS:-2}
+        --tag ${EXTRA_TAG:-docker_train}
+
+  # Fine-tuning a partir de pesos pretrained
+  finetune:
+    <<: *unitr-base
+    command: >
+      bash tools/scripts/finetuning_train.sh
+        --cfg ${CFG:-tools/cfgs/custom_models/bev_record_unitr.yaml}
+        --pretrained weights/${WEIGHTS_FILE:-unitr_mapseg.pth}
+        --epochs ${EPOCHS:-30}
+        --batch-size ${BATCH_SIZE:-1}
+        --workers ${WORKERS:-2}
+        --tag ${EXTRA_TAG:-docker_finetune}
+
+  # Treino do modelo de mapa (UniTR-MAP)
+  train-map:
+    <<: *unitr-base
+    command: >
+      bash tools/scripts/train_bev_unitr_map.sh
+        --cfg ${CFG:-tools/cfgs/custom_models/bev_record_unitr_map.yaml}
+        --pretrained ${PRETRAINED_CKPT:-output/custom_models/bev_record_unitr/train_from_finetune_weights/ckpt/checkpoint_epoch_500.pth}
+        --epochs ${EPOCHS:-200}
+        --batch-size ${BATCH_SIZE:-1}
+        --workers ${WORKERS:-2}
+        --tag ${EXTRA_TAG:-docker_map}
+
+  # Avaliação de um checkpoint
+  eval:
+    <<: *unitr-base
+    command: >
+      python tools/test.py
+        --cfg_file ${CFG:-tools/cfgs/custom_models/bev_record_unitr.yaml}
+        --batch_size ${BATCH_SIZE:-1}
+        --workers ${WORKERS:-2}
+        --ckpt ${CKPT:?Defina CKPT com o caminho do checkpoint}
+        --extra_tag ${EXTRA_TAG:-docker_eval}
+
+  # Avaliação do modelo de mapa
+  eval-map:
+    <<: *unitr-base
+    command: >
+      bash tools/scripts/eval_bev_unitr_map.sh
+        --ckpt ${CKPT:?Defina CKPT com o caminho do checkpoint}
+        --tag ${EXTRA_TAG:-docker_eval_map}
+        --batch-size ${BATCH_SIZE:-1}
+
+  # Shell interativo (para debug e desenvolvimento)
+  shell:
+    <<: *unitr-base
+    command: bash
+    stdin_open: true
+    tty: true
+    # Em modo shell, permite escrita também em dados e pesos
+    volumes:
+      - ${DATA_DIR:-../data}:/workspace/unitr/data
+      - ${WEIGHTS_DIR:-../weights}:/workspace/unitr/weights
+      - ${OUTPUT_DIR:-../output}:/workspace/unitr/output
+      - ${DEBUG_DIR:-../debug_vis}:/workspace/unitr/debug_vis

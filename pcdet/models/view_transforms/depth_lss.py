@@ -3,6 +3,12 @@ from torch import nn
 from pcdet.ops.bev_pool import bev_pool
 
 
+def _safe_matrix_inverse(matrix: torch.Tensor) -> torch.Tensor:
+    matrix_cpu = matrix.detach().to(device="cpu", dtype=torch.float32)
+    inv_cpu = torch.inverse(matrix_cpu)
+    return inv_cpu.to(device=matrix.device, dtype=matrix.dtype)
+
+
 def gen_dx_bx(xbound, ybound, zbound):
     dx = torch.Tensor([row[2] for row in [xbound, ybound, zbound]])
     bx = torch.Tensor([row[0] + row[2] / 2.0 for row in [xbound, ybound, zbound]])
@@ -100,11 +106,13 @@ class DepthLSSTransform(nn.Module):
         # undo post-transformation
         # B x N x D x H x W x 3
         points = self.frustum - post_trans.view(B, N, 1, 1, 1, 3)
-        points = torch.inverse(post_rots).view(B, N, 1, 1, 1, 3, 3).matmul(points.unsqueeze(-1))
+        post_rots_inv = _safe_matrix_inverse(post_rots)
+        points = post_rots_inv.view(B, N, 1, 1, 1, 3, 3).matmul(points.unsqueeze(-1))
         
         # cam_to_lidar
         points = torch.cat((points[:, :, :, :, :, :2] * points[:, :, :, :, :, 2:3], points[:, :, :, :, :, 2:3]), 5)
-        combine = camera2lidar_rots.matmul(torch.inverse(intrins))
+        intrins_inv = _safe_matrix_inverse(intrins)
+        combine = camera2lidar_rots.matmul(intrins_inv)
         points = combine.view(B, N, 1, 1, 1, 3, 3).matmul(points).squeeze(-1)
         points += camera2lidar_trans.view(B, N, 1, 1, 1, 3)
 

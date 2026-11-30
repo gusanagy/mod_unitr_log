@@ -1,0 +1,112 @@
+DATASET: 'BevRecordDataset'
+DATA_PATH: 'data/bev_dataset/record_2025-10-15_09-54-30'
+CLASS_NAMES: ['carga', 'estrutura', 'humano', 'maquina', 'navegavel', 'obstrucao']
+
+POINT_CLOUD_RANGE: [-75.2, -75.2, -2.0, 75.2, 75.2, 4.0]
+
+MAP_CLASS_TO_KITTI: {
+    'carga': 'carga',
+    'estrutura': 'estrutura',
+    'humano': 'humano',
+    'maquina': 'maquina',
+    'navegavel': 'navegavel',
+    'obstrucao': 'obstrucao',
+}
+
+DATA_SPLIT: {
+    'train': 'train',
+    'test': 'val'
+}
+
+INFO_PATH: {
+    'train': ['bev_infos_train.pkl'],
+    'test': ['bev_infos_val.pkl'],
+}
+
+CAMERA_CONFIG:
+    USE_CAMERA: True
+    CAMERA_ORDER: ['zed_left', 'fisheye_left', 'fisheye_right']
+    CAMERA_DIR_MAP: {
+        'zed_left': 'data/zed_left',
+        'fisheye_left': 'data/fisheye_left',
+        'fisheye_right': 'data/fisheye_right'
+    }
+    CAMERA_CALIB_FILES: {
+        'zed_left': 'zed_left_camera_info.csv',
+        'fisheye_left': 'camera_left_camera_info.csv',
+        'fisheye_right': 'camera_right_camera_info.csv'
+    }
+    CAMERA_SENSOR_KEYS: {
+        'zed_left': 'camera_zed_left_calib_link',
+        'fisheye_left': 'camera_left_calib_link',
+        'fisheye_right': 'camera_right_calib_link'
+    }
+    EXTRINSICS_FILE: 'matrizes_finais_bev.json'
+    LIDAR_SENSOR_KEY: 'lidar_front_link'
+    SENSOR_POSE_CONVENTION: 'base_to_sensor'
+    SYNC: {
+        'STRATEGY': 'nearest',
+        'MAX_TIME_DIFF_SEC': 0.05,
+        'ALLOW_MISSING': False
+    }
+    IMAGE:
+        FINAL_DIM: [256, 704]
+        RESIZE_LIM_TRAIN: [0.42, 0.55]
+        RESIZE_LIM_TEST: [0.50, 0.50]
+
+MAP_CONFIG:
+    USE_MAP: True
+    CLASS_NAMES: ['navegavel']
+    POSES_FILE: 'matrizes_finais_bev.json'
+    LIDAR_SENSOR_KEY: 'lidar_front_link'
+    LOCATION_NAME: 'plastipak'
+    POSE_MAX_TIME_DIFF_SEC: 2.0
+    ALLOW_POSE_INTERPOLATION: True
+
+POINT_FEATURE_ENCODING: {
+    encoding_type: 'absolute_coordinates_encoding',
+    used_feature_list: ['x', 'y', 'z', 'intensity'],
+    src_feature_list: ['x', 'y', 'z', 'intensity'],
+}
+
+DATA_AUGMENTOR:
+    DISABLE_AUG_LIST: ['placeholder']
+    AUG_CONFIG_LIST:
+        - NAME: random_world_flip
+          ALONG_AXIS_LIST: ['x', 'y']
+
+        - NAME: random_world_rotation
+          WORLD_ROT_ANGLE: [-0.78539816, 0.78539816]
+
+        - NAME: random_world_scaling
+          WORLD_SCALE_RANGE: [0.95, 1.05]
+
+DATA_PROCESSOR:
+    - NAME: mask_points_and_boxes_outside_range
+      REMOVE_OUTSIDE_BOXES: True
+
+    - NAME: shuffle_points
+      SHUFFLE_ENABLED: {
+        'train': True,
+        'test': False
+      }
+
+    - NAME: transform_points_to_voxels_placeholder
+      VOXEL_SIZE: [0.4, 0.4, 8.0]
+
+    - NAME: image_calibrate
+
+    - NAME: image_normalize
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
+      bgr2rgb: True
+
+    - NAME: load_bev_segmentation_raster
+      classes: ['navegavel']
+      xbound: [-75.0, 75.0, 0.5]
+      ybound: [-75.0, 75.0, 0.5]
+      map_dir: 'data/bev_dataset/record_2025-10-15_09-54-30/data/mapa_plastipak'
+      map_yaml: 'static_map.yaml'
+      free_min: 250
+      occupied_max: 10
+      unknown_value: 205

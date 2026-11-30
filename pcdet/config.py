@@ -48,34 +48,43 @@ def cfg_from_list(cfg_list, config):
             d[subkey] = value
 
 
-def merge_new_config(config, new_config):
+def _load_yaml_config(cfg_path):
+    with open(cfg_path, 'r') as f:
+        try:
+            yaml_config = yaml.safe_load(f, Loader=yaml.FullLoader)
+        except:
+            yaml_config = yaml.safe_load(f)
+    return yaml_config
+
+
+def merge_new_config(config, new_config, current_cfg_path=None):
     if '_BASE_CONFIG_' in new_config:
-        with open(new_config['_BASE_CONFIG_'], 'r') as f:
-            try:
-                yaml_config = yaml.safe_load(f, Loader=yaml.FullLoader)
-            except:
-                yaml_config = yaml.safe_load(f)
-        config.update(EasyDict(yaml_config))
+        base_cfg_path = Path(new_config['_BASE_CONFIG_'])
+        if not base_cfg_path.is_absolute():
+            if current_cfg_path is not None:
+                base_cfg_path = (Path(current_cfg_path).resolve().parent / base_cfg_path).resolve()
+            else:
+                base_cfg_path = base_cfg_path.resolve()
+
+        base_yaml_config = _load_yaml_config(base_cfg_path)
+        merge_new_config(config=config, new_config=base_yaml_config, current_cfg_path=base_cfg_path)
 
     for key, val in new_config.items():
+        if key == '_BASE_CONFIG_':
+            continue
         if not isinstance(val, dict):
             config[key] = val
             continue
         if key not in config:
             config[key] = EasyDict()
-        merge_new_config(config[key], val)
+        merge_new_config(config[key], val, current_cfg_path=current_cfg_path)
 
     return config
 
 
 def cfg_from_yaml_file(cfg_file, config):
-    with open(cfg_file, 'r') as f:
-        try:
-            new_config = yaml.safe_load(f, Loader=yaml.FullLoader)
-        except:
-            new_config = yaml.safe_load(f)
-
-        merge_new_config(config=config, new_config=new_config)
+    new_config = _load_yaml_config(cfg_file)
+    merge_new_config(config=config, new_config=new_config, current_cfg_path=cfg_file)
 
     return config
 

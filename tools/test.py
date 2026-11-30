@@ -41,12 +41,16 @@ def parse_config():
     parser.add_argument('--save_to_file', action='store_true', default=False, help='')
     parser.add_argument('--infer_time', action='store_true', default=False, help='calculate inference latency')
     parser.add_argument('--eval_map',  action='store_true', default=False, help='evaluate bev map segmentation')
+    parser.add_argument('--max_samples', type=int, default=0, help='limit evaluation to the first N samples, 0 means all')
 
     args = parser.parse_args()
 
     cfg_from_yaml_file(args.cfg_file, cfg)
     cfg.TAG = Path(args.cfg_file).stem
-    cfg.EXP_GROUP_PATH = '/'.join(args.cfg_file.split('/')[1:-1])  # remove 'cfgs' and 'xxxx.yaml'
+    # Remove o primeiro segmento ("tools") e o último (.yaml), e também "cfgs" se presente,
+    # para que o output fique em output/custom_models/... em vez de output/cfgs/custom_models/...
+    _path_parts = args.cfg_file.split('/')
+    cfg.EXP_GROUP_PATH = '/'.join(p for p in _path_parts[1:-1] if p != 'cfgs')
 
     np.random.seed(1024)
 
@@ -64,13 +68,11 @@ def eval_single_ckpt(model, test_loader, args, eval_output_dir, logger, epoch_id
     
     # start evaluation
     if args.eval_map:
-        """eval_utils.eval_map_one_epoch(
-            cfg, args, model, test_loader, epoch_id, logger, dist_test=dist_test,
-            result_dir=eval_output_dir
-        )"""
-        eval_map_one_epoch(
-            cfg, args, model, test_loader, epoch_id, logger, 
-                           dist_test=dist_test, result_dir=eval_output_dir, max_samples=10)
+        max_samples = args.max_samples if args.max_samples > 0 else None
+        eval_utils.eval_map_one_epoch(
+            cfg, args, model, test_loader, epoch_id, logger,
+            dist_test=dist_test, result_dir=eval_output_dir, max_samples=max_samples
+        )
 
     else:
         eval_utils.eval_one_epoch(

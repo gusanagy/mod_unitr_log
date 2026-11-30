@@ -1,4 +1,4 @@
-name: unitr
+name: Unitr
 channels:
   - conda-forge
   - defaults
@@ -101,6 +101,7 @@ dependencies:
   - zlib=1.2.13=h5eee18b_1
   - zstd=1.5.0=ha95c52a_0
   - pip:
+      - --find-links https://data.pyg.org/whl/torch-1.10.0+cu113.html
       - addict==2.4.0
       - anyio==4.5.2
       - argcomplete==3.6.2
@@ -263,7 +264,7 @@ dependencies:
       - tifffile==2023.7.10
       - tinycss2==1.2.1
       - tomli==2.2.1
-      - torch-scatter==2.1.2
+      - torch-scatter==2.0.9
       - tornado==6.4.2
       - tqdm==4.67.1
       - traitlets==5.14.3
@@ -281,4 +282,3 @@ dependencies:
       - widgetsnbextension==4.0.14
       - xmltodict==0.14.2
       - zipp==3.20.2
-prefix: /home/pdi5060ti/anaconda3/envs/unitr

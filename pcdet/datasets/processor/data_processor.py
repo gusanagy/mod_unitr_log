@@ -1,9 +1,11 @@
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 from skimage import transform
 import torch
 import torchvision
+import yaml
 from ...utils import box_utils, common_utils
 from PIL import Image
 
@@ -77,6 +79,22 @@ class DataProcessor(object):
             cur_processor = getattr(self, cur_cfg.NAME)(config=cur_cfg)
             self.data_processor_queue.append(cur_processor)
 
+    def _compute_grid_size(self, voxel_size):
+        voxel_size = np.asarray(voxel_size, dtype=np.float64)
+        grid_size = (
+            np.asarray(self.point_cloud_range[3:6], dtype=np.float64) -
+            np.asarray(self.point_cloud_range[0:3], dtype=np.float64)
+        ) / voxel_size
+        rounded = np.round(grid_size)
+        if not np.allclose(grid_size, rounded, atol=1e-6):
+            raise ValueError(
+                'Non-integer voxel grid detected. '
+                f'POINT_CLOUD_RANGE={np.asarray(self.point_cloud_range).tolist()} '
+                f'VOXEL_SIZE={voxel_size.tolist()} '
+                f'GRID_SIZE={grid_size.tolist()}'
+            )
+        return rounded.astype(np.int64)
+
     def mask_points_and_boxes_outside_range(self, data_dict=None, config=None):
         if data_dict is None:
             return partial(self.mask_points_and_boxes_outside_range, config=config)
@@ -108,8 +126,7 @@ class DataProcessor(object):
     def transform_points_to_voxels_placeholder(self, data_dict=None, config=None):
         # just calculate grid size
         if data_dict is None:
-            grid_size = (self.point_cloud_range[3:6] - self.point_cloud_range[0:3]) / np.array(config.VOXEL_SIZE)
-            self.grid_size = np.round(grid_size).astype(np.int64)
+            self.grid_size = self._compute_grid_size(config.VOXEL_SIZE)
             self.voxel_size = config.VOXEL_SIZE
             return partial(self.transform_points_to_voxels_placeholder, config=config)
         
@@ -133,8 +150,7 @@ class DataProcessor(object):
 
     def transform_points_to_voxels(self, data_dict=None, config=None):
         if data_dict is None:
-            grid_size = (self.point_cloud_range[3:6] - self.point_cloud_range[0:3]) / np.array(config.VOXEL_SIZE)
-            self.grid_size = np.round(grid_size).astype(np.int64)
+            self.grid_size = self._compute_grid_size(config.VOXEL_SIZE)
             self.voxel_size = config.VOXEL_SIZE
             # just bind the config, we will create the VoxelGeneratorWrapper later,
             # to avoid pickling issues in multiprocess spawn
@@ -214,8 +230,7 @@ class DataProcessor(object):
 
     def calculate_grid_size(self, data_dict=None, config=None):
         if data_dict is None:
-            grid_size = (self.point_cloud_range[3:6] - self.point_cloud_range[0:3]) / np.array(config.VOXEL_SIZE)
-            self.grid_size = np.round(grid_size).astype(np.int64)
+            self.grid_size = self._compute_grid_size(config.VOXEL_SIZE)
             self.voxel_size = config.VOXEL_SIZE
             return partial(self.calculate_grid_size, config=config)
         return data_dict
@@ -281,6 +296,7 @@ class DataProcessor(object):
             transform[:2, 3] = translation
             transforms.append(transform.numpy())
         data_dict["img_aug_matrix"] = transforms
+        data_dict.pop("img_process_infos", None)
         return data_dict
 
     def load_bev_segmentation(self, data_dict=None, config=None):
@@ -358,6 +374,106 @@ class DataProcessor(object):
         data_dict["gt_masks_bev"] = labels
         data_dict.pop('location')
 
+        return data_dict
+
+    def load_bev_segmentation_raster(self, data_dict=None, config=None):
+        if data_dict is None:
+            map_dir = Path(config.map_dir)
+            yaml_path = map_dir / config.get('map_yaml', 'static_map.yaml')
+            if not yaml_path.exists():
+                raise FileNotFoundError(f'Raster map yaml not found: {yaml_path}')
+
+            with open(yaml_path, 'r') as f:
+                map_meta = yaml.safe_load(f)
+
+            image_path = (yaml_path.parent / map_meta['image']).resolve()
+            if not image_path.exists():
+                raise FileNotFoundError(f'Raster map image not found: {image_path}')
+
+            map_image = np.array(Image.open(image_path), dtype=np.uint8)
+            if map_image.ndim != 2:
+                raise ValueError(f'Expected grayscale raster map, got shape={map_image.shape}')
+
+            xbound = config.xbound
+            ybound = config.ybound
+            patch_h = ybound[1] - ybound[0]
+            patch_w = xbound[1] - xbound[0]
+            canvas_h = int(round(patch_h / ybound[2]))
+            canvas_w = int(round(patch_w / xbound[2]))
+
+            config.patch_size = (patch_h, patch_w)
+            config.canvas_size = (canvas_h, canvas_w)
+            config._map_image = map_image
+            config._map_origin_xy = tuple(float(v) for v in map_meta.get('origin', [0.0, 0.0, 0.0])[:2])
+            config._map_resolution = float(map_meta.get('resolution', 0.05))
+            config._free_min = int(config.get('free_min', 250))
+            config._occupied_max = int(config.get('occupied_max', 10))
+            config._unknown_value = int(config.get('unknown_value', 205))
+            return partial(self.load_bev_segmentation_raster, config=config)
+
+        lidar_aug_matrix = data_dict["lidar_aug_matrix"].copy()
+        if 'flip_x' in data_dict and data_dict['flip_x']:
+            lidar_aug_matrix[:3, :] = np.array([[1, 0, 0], [0, -1, 0], [0, 0, 1]]) @ lidar_aug_matrix[:3, :]
+        if 'flip_y' in data_dict and data_dict['flip_y']:
+            lidar_aug_matrix[:3, :] = np.array([[-1, 0, 0], [0, 1, 0], [0, 0, 1]]) @ lidar_aug_matrix[:3, :]
+
+        point2lidar = np.linalg.inv(lidar_aug_matrix)
+        lidar2ego = np.linalg.inv(np.asarray(data_dict["ref_from_car"], dtype=np.float64))
+        ego2global = np.linalg.inv(np.asarray(data_dict["car_from_global"], dtype=np.float64))
+        lidar2global = ego2global @ lidar2ego @ point2lidar
+
+        xbound = config.xbound
+        ybound = config.ybound
+        canvas_h, canvas_w = config.canvas_size
+
+        xs = np.arange(xbound[0] + xbound[2] / 2.0, xbound[1], xbound[2], dtype=np.float64)
+        ys = np.arange(ybound[1] - ybound[2] / 2.0, ybound[0], -ybound[2], dtype=np.float64)
+        if xs.shape[0] != canvas_w:
+            xs = np.linspace(xbound[0] + xbound[2] / 2.0, xbound[1] - xbound[2] / 2.0, canvas_w, dtype=np.float64)
+        if ys.shape[0] != canvas_h:
+            ys = np.linspace(ybound[1] - ybound[2] / 2.0, ybound[0] + ybound[2] / 2.0, canvas_h, dtype=np.float64)
+
+        grid_x, grid_y = np.meshgrid(xs, ys)
+        local_points = np.stack(
+            [grid_x, grid_y, np.zeros_like(grid_x), np.ones_like(grid_x)],
+            axis=-1
+        ).reshape(-1, 4)
+        global_points = (lidar2global @ local_points.T).T
+
+        origin_x, origin_y = config._map_origin_xy
+        resolution = config._map_resolution
+        map_image = config._map_image
+        map_h, map_w = map_image.shape[:2]
+
+        px = np.rint((global_points[:, 0] - origin_x) / resolution).astype(np.int64)
+        py = np.rint(map_h - 1.0 - (global_points[:, 1] - origin_y) / resolution).astype(np.int64)
+        inside = (px >= 0) & (px < map_w) & (py >= 0) & (py < map_h)
+
+        sampled = np.full((global_points.shape[0],), config._unknown_value, dtype=np.uint8)
+        sampled[inside] = map_image[py[inside], px[inside]]
+        sampled = sampled.reshape(canvas_h, canvas_w)
+
+        free_mask = sampled >= config._free_min
+        occupied_mask = sampled <= config._occupied_max
+        unknown_mask = ~(free_mask | occupied_mask)
+
+        labels = np.zeros((len(config.classes), canvas_h, canvas_w), dtype=np.int64)
+        for idx, name in enumerate(config.classes):
+            lname = str(name).lower()
+            if lname in {'navegavel', 'drivable_area', 'free_space', 'free', 'livre'}:
+                labels[idx] = free_mask.astype(np.int64)
+            elif lname in {'ocupado', 'occupied', 'obstacle', 'obstrucao', 'blocked'}:
+                labels[idx] = occupied_mask.astype(np.int64)
+            elif lname in {'unknown', 'desconhecido', 'desconhecida'}:
+                labels[idx] = unknown_mask.astype(np.int64)
+            else:
+                raise ValueError(
+                    f'Unsupported raster map class "{name}". '
+                    'Use one of: navegavel/drivable_area/free_space, ocupado/obstrucao/occupied, unknown.'
+                )
+
+        data_dict["gt_masks_bev"] = labels
+        data_dict.pop('location', None)
         return data_dict
     
     def forward(self, data_dict):

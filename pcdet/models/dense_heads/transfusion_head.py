@@ -66,6 +66,7 @@ class TransFusionHead(nn.Module):
         self.point_cloud_range = point_cloud_range
         self.voxel_size = voxel_size
         self.num_classes = num_class
+        self.class_names = list(class_names) if class_names is not None else [str(i) for i in range(num_class)]
 
         self.model_cfg = model_cfg
         self.feature_map_stride = self.model_cfg.TARGET_ASSIGNER_CONFIG.get('FEATURE_MAP_STRIDE', None)
@@ -150,6 +151,52 @@ class TransFusionHead(nn.Module):
         coord_base = coord_base.view(1, 2, -1).permute(0, 2, 1)
         return coord_base
 
+    def _build_nms_tasks(self):
+        if self.dataset_name == "nuScenes":
+            return [
+                dict(num_class=8, class_names=[], indices=[0, 1, 2, 3, 4, 5, 6, 7], radius=-1),
+                dict(num_class=1, class_names=["pedestrian"], indices=[8], radius=0.175),
+                dict(num_class=1, class_names=["traffic_cone"], indices=[9], radius=0.175),
+            ]
+        if self.dataset_name == "Waymo":
+            return [
+                dict(num_class=1, class_names=["Car"], indices=[0], radius=0.7),
+                dict(num_class=1, class_names=["Pedestrian"], indices=[1], radius=0.7),
+                dict(num_class=1, class_names=["Cyclist"], indices=[2], radius=0.7),
+            ]
+
+        if self.nms_cfg is not None and self.nms_cfg.get('CUSTOM_TASKS', None) is not None:
+            tasks = []
+            for task in self.nms_cfg.CUSTOM_TASKS:
+                indices = list(task.get('indices', []))
+                if len(indices) == 0:
+                    continue
+                tasks.append({
+                    'num_class': int(task.get('num_class', len(indices))),
+                    'class_names': list(task.get('class_names', [])),
+                    'indices': indices,
+                    'radius': float(task.get('radius', self.nms_cfg.get('NMS_THRESH', -1))),
+                })
+            if len(tasks) > 0:
+                return tasks
+
+        class_radii = []
+        if self.nms_cfg is not None and self.nms_cfg.get('CLASS_NMS_RADIUS', None) is not None:
+            class_radii = list(self.nms_cfg.CLASS_NMS_RADIUS)
+        default_radius = float(self.nms_cfg.get('NMS_THRESH', -1)) if self.nms_cfg is not None else -1
+
+        tasks = []
+        for idx in range(self.num_classes):
+            radius = class_radii[idx] if idx < len(class_radii) else default_radius
+            class_name = self.class_names[idx] if idx < len(self.class_names) else str(idx)
+            tasks.append({
+                'num_class': 1,
+                'class_names': [class_name],
+                'indices': [idx],
+                'radius': float(radius),
+            })
+        return tasks
+
     def init_weights(self):
         # initialize transformer
         for m in self.decoder.parameters():
@@ -200,7 +247,7 @@ class TransFusionHead(nn.Module):
         top_proposals = heatmap.view(batch_size, -1).argsort(dim=-1, descending=True)[
             ..., : self.num_proposals
         ]
-        top_proposals_class = top_proposals // heatmap.shape[-1]
+        top_proposals_class = torch.div(top_proposals, heatmap.shape[-1], rounding_mode='trunc')
         top_proposals_index = top_proposals % heatmap.shape[-1]
         query_feat = lidar_feat_flatten.gather(
             index=top_proposals_index[:, None, :].expand(-1, lidar_feat_flatten.shape[1], -1),
@@ -224,7 +271,7 @@ class TransFusionHead(nn.Module):
         
         if self.query_local:
             # compute local key 
-            top_proposals_x = top_proposals_index // x_grid # bs, num_proposals
+            top_proposals_x = torch.div(top_proposals_index, x_grid, rounding_mode='trunc') # bs, num_proposals
             top_proposals_y = top_proposals_index % y_grid # bs, num_proposals
             
             # bs, num_proposal, radius * 2 + 1, radius * 2 + 1
@@ -492,7 +539,10 @@ class TransFusionHead(nn.Module):
         targets[:, 6] = torch.sin(bboxes[:, 6])
         targets[:, 7] = torch.cos(bboxes[:, 6])
         if code_size == 10:
-            targets[:, 8:10] = bboxes[:, 7:]
+            if bboxes.shape[1] >= 9:
+                targets[:, 8:10] = bboxes[:, 7:9]
+            else:
+                targets[:, 8:10] = 0
         return targets
 
     def decode_bbox(self, heatmap, rot, dim, center, height, vel, filter=False):
@@ -592,35 +642,7 @@ class TransFusionHead(nn.Module):
             batch_center, batch_height, batch_vel,
             filter=True,
         )
-        if self.dataset_name == "nuScenes":
-                self.tasks = [
-                    dict(
-                        num_class=8,
-                        class_names=[],
-                        indices=[0, 1, 2, 3, 4, 5, 6, 7],
-                        radius=-1,
-                    ),
-                    dict(
-                        num_class=1,
-                        class_names=["pedestrian"],
-                        indices=[8],
-                        radius=0.175,
-                    ),
-                    dict(
-                        num_class=1,
-                        class_names=["traffic_cone"],
-                        indices=[9],
-                        radius=0.175,
-                    ),
-                ]
-        elif self.dataset_name == "Waymo":
-            self.tasks = [
-                dict(num_class=1, class_names=["Car"], indices=[0], radius=0.7),
-                dict(
-                    num_class=1, class_names=["Pedestrian"], indices=[1], radius=0.7
-                ),
-                dict(num_class=1, class_names=["Cyclist"], indices=[2], radius=0.7),
-            ]
+        tasks = self._build_nms_tasks()
         for i in range(batch_size):
             boxes3d = ret_dict[i]["pred_boxes"]
             scores = ret_dict[i]["pred_scores"]
@@ -638,11 +660,12 @@ class TransFusionHead(nn.Module):
 
             if self.nms_cfg != None:
                 keep_mask = torch.zeros_like(scores)
-                for task in self.tasks:
-                    task_mask = torch.zeros_like(scores)
+                for task in tasks:
+                    task_mask = torch.zeros_like(scores, dtype=torch.bool)
                     for cls_idx in task["indices"]:
-                        task_mask += labels == cls_idx
-                    task_mask = task_mask.bool()
+                        task_mask = task_mask | (labels == cls_idx)
+                    if task_mask.sum().item() == 0:
+                        continue
                     if task["radius"] > 0:
                         top_scores = scores[task_mask]
                         boxes_for_nms = boxes3d[task_mask][:, :7].clone().detach()
@@ -652,7 +675,9 @@ class TransFusionHead(nn.Module):
                                 box_scores=top_scores, box_preds=boxes_for_nms,
                                 nms_config=task_nms_config, score_thresh=task_nms_config.SCORE_THRES)
                     else:
-                        task_keep_indices = torch.arange(task_mask.sum())
+                        task_keep_indices = torch.arange(
+                            int(task_mask.sum().item()), device=scores.device, dtype=torch.long
+                        )
                     if task_keep_indices.shape[0] != 0:
                         keep_indices = torch.where(task_mask != 0)[0][
                             task_keep_indices

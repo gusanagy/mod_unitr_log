@@ -1,12 +1,63 @@
 import pickle
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
 import tqdm
+from PIL import Image
 
 from pcdet.models import load_data_to_gpu
 from pcdet.utils import common_utils
+
+
+MAP_VIS_COLORS = [
+    (46, 204, 113),
+    (52, 152, 219),
+    (231, 76, 60),
+    (241, 196, 15),
+    (155, 89, 182),
+    (230, 126, 34),
+]
+
+
+def _sanitize_frame_id(frame_id):
+    text = str(frame_id)
+    return text.replace('/', '_').replace('\\', '_')
+
+
+def _mask_to_rgb(mask, threshold=0.5):
+    if isinstance(mask, torch.Tensor):
+        mask = mask.detach().cpu().numpy()
+    mask = np.asarray(mask)
+    if mask.ndim == 2:
+        mask = mask[None, ...]
+
+    h, w = mask.shape[-2:]
+    canvas = np.zeros((h, w, 3), dtype=np.uint8)
+    active = mask >= threshold
+    for idx in range(active.shape[0]):
+        color = np.asarray(MAP_VIS_COLORS[idx % len(MAP_VIS_COLORS)], dtype=np.uint8)
+        canvas[active[idx]] = color
+    return canvas
+
+
+def _save_map_predictions(predictions, output_dir, threshold=0.5):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    for pred in predictions:
+        frame_id = _sanitize_frame_id(pred.get('frame_id', 'frame'))
+        pred_rgb = _mask_to_rgb(pred['masks_bev'], threshold=threshold)
+        gt_rgb = _mask_to_rgb(pred['gt_masks_bev'], threshold=0.5)
+
+        Image.fromarray(pred_rgb).save(output_dir / f'{frame_id}_pred.png')
+        Image.fromarray(gt_rgb).save(output_dir / f'{frame_id}_gt.png')
+        np.savez_compressed(
+            output_dir / f'{frame_id}_raw.npz',
+            masks_bev=pred['masks_bev'].detach().cpu().numpy(),
+            gt_masks_bev=pred['gt_masks_bev'].detach().cpu().numpy(),
+        )
 
 
 def statistics_info(cfg, ret_dict, metric, disp_dict):
@@ -282,7 +333,10 @@ def eval_map_one_epoch(cfg, args, model, dataloader, epoch_id, logger, dist_test
     
     if cfg.LOCAL_RANK != 0:
         return {}
-    
+
+    if args.save_to_file:
+        _save_map_predictions(all_preds_dict, final_output_dir)
+
     # Nota: Dependendo do dataset.evaluation_map_segmentation, pode ser necessário 
     # ajustar para trabalhar com um subconjunto dos dados
     metric = dataset.evaluation_map_segmentation(all_preds_dict)

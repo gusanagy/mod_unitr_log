@@ -1,8 +1,11 @@
 import _init_path
 import argparse
+import contextlib
 import datetime
 import glob
+import io
 import os
+import re
 from pathlib import Path
 from test import repeat_eval_ckpt
 
@@ -16,6 +19,66 @@ from pcdet.models import build_network, model_fn_decorator
 from pcdet.utils import common_utils
 from train_utils.optimization import build_optimizer, build_scheduler
 from train_utils.train_utils import train_model
+from train_utils.loss_utils import save_epoch_history_csv, plot_epoch_losses
+from train_utils.experiment_meta import write_experiment_meta
+
+
+def load_pretrained_with_filters(model, filename, logger, to_cpu=False, ignore_regex_list=None):
+    if not os.path.isfile(filename):
+        raise FileNotFoundError(filename)
+
+    logger.info('==> Loading pretrained parameters from %s to %s' % (filename, 'CPU' if to_cpu else 'GPU'))
+    loc_type = torch.device('cpu') if to_cpu else None
+    checkpoint = torch.load(filename, map_location=loc_type)
+
+    if isinstance(checkpoint, dict):
+        if 'model_state' in checkpoint:
+            model_state_disk = checkpoint['model_state']
+        elif 'state_dict' in checkpoint:
+            model_state_disk = checkpoint['state_dict']
+        else:
+            model_state_disk = checkpoint
+        version = checkpoint.get("version", None)
+        if version is not None:
+            logger.info('==> Pretrained checkpoint version: %s' % version)
+    else:
+        model_state_disk = checkpoint
+
+    # Handle checkpoints saved from DDP wrappers.
+    if len(model_state_disk) > 0 and all(k.startswith('module.') for k in model_state_disk.keys()):
+        model_state_disk = {k[7:]: v for k, v in model_state_disk.items()}
+
+    compiled_patterns = [re.compile(pat) for pat in (ignore_regex_list or [])]
+    skipped_keys = []
+    filtered_state = {}
+    for key, val in model_state_disk.items():
+        if any(p.search(key) for p in compiled_patterns):
+            skipped_keys.append(key)
+            continue
+        filtered_state[key] = val
+
+    if len(skipped_keys) > 0:
+        logger.info('==> Ignored %d pretrained keys by filter patterns', len(skipped_keys))
+        preview = 40
+        for key in skipped_keys[:preview]:
+            logger.info('  ignored: %s', key)
+        if len(skipped_keys) > preview:
+            logger.info('  ... (%d more ignored keys)', len(skipped_keys) - preview)
+
+    with io.StringIO() as load_stdout, contextlib.redirect_stdout(load_stdout):
+        state_dict, update_model_state = model._load_state_dict(filtered_state, strict=False)
+        raw_load_logs = load_stdout.getvalue().strip().splitlines()
+
+    if len(raw_load_logs) > 0:
+        logger.info('==> Ignored %d raw loader messages from legacy checkpoint compatibility', len(raw_load_logs))
+        preview = 20
+        for msg in raw_load_logs[:preview]:
+            logger.info('  loader: %s', msg)
+        if len(raw_load_logs) > preview:
+            logger.info('  ... (%d more loader messages)', len(raw_load_logs) - preview)
+
+    logger.info('==> Done pretrained load (loaded %d/%d model tensors)',
+                len(update_model_state), len(state_dict))
 
 
 def parse_config():
@@ -50,6 +113,14 @@ def parse_config():
     parser.add_argument('--wo_gpu_stat', action='store_true', help='')
     parser.add_argument('--use_amp', action='store_true', help='use mix precision training')
     parser.add_argument('--eval_map', action='store_true', default=False, help='evaluate bev map segmentation')
+    parser.add_argument('--skip_eval', action='store_true', default=False, help='skip evaluation after training')
+    parser.add_argument('--pretrained_ignore_prefixes', type=str, default=None, nargs='*',
+                        help='prefixes of pretrained keys to ignore during load')
+    parser.add_argument('--pretrained_ignore_regex', type=str, default=None, nargs='*',
+                        help='regex patterns of pretrained keys to ignore during load')
+    parser.add_argument('--disable_loss_plot', action='store_true', default=False, help='disable generation of loss plot png')
+    parser.add_argument('--loss_plot_keys', type=str, default=None, nargs='+',
+                        help='keys from loss_history.csv to plot, e.g. loss loss_heatmap loss_bbox')
 
     
 
@@ -57,7 +128,11 @@ def parse_config():
 
     cfg_from_yaml_file(args.cfg_file, cfg)
     cfg.TAG = Path(args.cfg_file).stem
-    cfg.EXP_GROUP_PATH = '/'.join(args.cfg_file.split('/')[1:-1])  # remove 'cfgs' and 'xxxx.yaml'
+    # Monta o grupo do experimento removendo o primeiro segmento ("tools"),
+    # o último (.yaml) e qualquer segmento "cfgs" — assim o output fica em
+    # output/<grupo>/<modelo>/<tag>/ em vez de output/cfgs/<grupo>/<modelo>/<tag>/
+    _path_parts = args.cfg_file.split('/')
+    cfg.EXP_GROUP_PATH = '/'.join(p for p in _path_parts[1:-1] if p != 'cfgs')
     
     args.use_amp = args.use_amp or cfg.OPTIMIZATION.get('USE_AMP', False)
 
@@ -69,6 +144,13 @@ def parse_config():
 
 def main():
     args, cfg = parse_config()
+    is_map_model = (
+        cfg.MODEL.get('NAME', '') == 'UniTRMAP'
+        or cfg.MODEL.get('DENSE_HEAD', {}).get('NAME', '') == 'BEVSegmentationHead'
+    )
+    if is_map_model and not args.eval_map:
+        args.eval_map = True
+
     if args.launcher == 'none':
         dist_train = False
         total_gpus = 1
@@ -99,6 +181,9 @@ def main():
 
     # log to file
     logger.info('**********************Start logging**********************')
+    if cfg.LOCAL_RANK == 0:
+        meta_path = write_experiment_meta(output_dir, args, cfg)
+        logger.info(f'Experiment metadata saved to: {meta_path}')
     gpu_list = os.environ['CUDA_VISIBLE_DEVICES'] if 'CUDA_VISIBLE_DEVICES' in os.environ.keys() else 'ALL'
     logger.info('CUDA_VISIBLE_DEVICES=%s' % gpu_list)
 
@@ -139,7 +224,23 @@ def main():
     start_epoch = it = 0
     last_epoch = -1
     if args.pretrained_model is not None:
-        model.load_params_from_file(filename=args.pretrained_model, to_cpu=dist_train, logger=logger)
+        ignore_patterns = []
+        if args.pretrained_ignore_prefixes is not None:
+            ignore_patterns.extend([f'^{re.escape(prefix)}' for prefix in args.pretrained_ignore_prefixes])
+        if args.pretrained_ignore_regex is not None:
+            ignore_patterns.extend(args.pretrained_ignore_regex)
+
+        if len(ignore_patterns) > 0:
+            logger.info('Using pretrained ignore filters: %s', ignore_patterns)
+            load_pretrained_with_filters(
+                model=model,
+                filename=args.pretrained_model,
+                logger=logger,
+                to_cpu=dist_train,
+                ignore_regex_list=ignore_patterns
+            )
+        else:
+            model.load_params_from_file(filename=args.pretrained_model, to_cpu=dist_train, logger=logger)
 
     if args.ckpt is not None:
         it, start_epoch = model.load_params_with_optimizer(args.ckpt, to_cpu=dist_train, optimizer=optimizer, logger=logger)
@@ -174,7 +275,7 @@ def main():
     logger.info('**********************Start training %s/%s(%s)**********************'
                 % (cfg.EXP_GROUP_PATH, cfg.TAG, args.extra_tag))
 
-    train_model(
+    epoch_history = train_model(
         model,
         optimizer,
         train_loader,
@@ -200,6 +301,23 @@ def main():
         use_amp=args.use_amp,
         cfg=cfg
     )
+    if cfg.LOCAL_RANK == 0:
+        loss_csv_path = output_dir / 'loss_history.csv'
+        saved_csv = save_epoch_history_csv(epoch_history, loss_csv_path)
+        if saved_csv is not None:
+            logger.info(f'Saved epoch loss history to: {saved_csv}')
+
+            if not args.disable_loss_plot:
+                loss_png_path = output_dir / 'loss_curves.png'
+                plotted_path, plot_err = plot_epoch_losses(
+                    csv_path=saved_csv,
+                    output_png_path=loss_png_path,
+                    keys=args.loss_plot_keys
+                )
+                if plotted_path is not None:
+                    logger.info(f'Saved loss curves to: {plotted_path}')
+                else:
+                    logger.warning(f'Could not generate loss plot: {plot_err}')
 
     if hasattr(train_set, 'use_shared_memory') and train_set.use_shared_memory:
         train_set.clean_shared_memory()
@@ -207,8 +325,14 @@ def main():
     logger.info('**********************End training %s/%s(%s)**********************\n\n\n'
                 % (cfg.EXP_GROUP_PATH, cfg.TAG, args.extra_tag))
 
+    if args.skip_eval:
+        logger.info('**********************Skip evaluation by --skip_eval**********************')
+        return
+
     logger.info('**********************Start evaluation %s/%s(%s)**********************' %
                 (cfg.EXP_GROUP_PATH, cfg.TAG, args.extra_tag))
+    if args.eval_map:
+        logger.info('Using map segmentation evaluation for this run.')
     test_set, test_loader, sampler = build_dataloader(
         dataset_cfg=cfg.DATA_CONFIG,
         class_names=cfg.CLASS_NAMES,

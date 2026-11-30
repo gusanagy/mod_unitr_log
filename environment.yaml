@@ -269,4 +269,5 @@ dependencies:
       - widgetsnbextension==4.0.14
       - xmltodict==0.14.2
       - zipp==3.20.2
-prefix: /home/pdi5060ti/anaconda3/envs/unitr
+# prefix: removido — ajuste para o caminho do conda na sua máquina:
+# conda env create -f environment.yaml -n unitr

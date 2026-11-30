@@ -4,6 +4,18 @@ from pcdet.ops.bev_pool import bev_pool
 
 __all__ = ["LSSTransform"]
 
+
+def _safe_matrix_inverse(matrix: torch.Tensor) -> torch.Tensor:
+    """Avoid MAGMA-based CUDA inverse for tiny calibration matrices.
+
+    These matrices come from input geometry, not trainable parameters, so a CPU
+    inverse is acceptable and avoids intermittent CUDA aborts seen with
+    `torch.inverse` on this environment.
+    """
+    matrix_cpu = matrix.detach().to(device="cpu", dtype=torch.float32)
+    inv_cpu = torch.inverse(matrix_cpu)
+    return inv_cpu.to(device=matrix.device, dtype=matrix.dtype)
+
 def gen_dx_bx(xbound, ybound, zbound):
     dx = torch.Tensor([row[2] for row in [xbound, ybound, zbound]])
     bx = torch.Tensor([row[0] + row[2] / 2.0 for row in [xbound, ybound, zbound]])
@@ -138,7 +150,8 @@ class LSSTransform(nn.Module):
         # undo post-transformation
         # B x N x D x H x W x 3
         points = torch.cat([points,torch.ones_like(points[...,-1:])],dim=-1)
-        points = torch.inverse(img_aug_matrix).view(B,N,1,1,1,4,4).matmul(points.unsqueeze(-1))
+        img_aug_inv = _safe_matrix_inverse(img_aug_matrix)
+        points = img_aug_inv.view(B,N,1,1,1,4,4).matmul(points.unsqueeze(-1))
         # cam_to_lidar
         points = torch.cat(
             (
@@ -148,7 +161,8 @@ class LSSTransform(nn.Module):
             ),
             5,
         )
-        points = torch.inverse(lidar2img).view(B,N,1,1,1,4,4).matmul(points).squeeze(-1)[...,:3]
+        lidar2img_inv = _safe_matrix_inverse(lidar2img)
+        points = lidar2img_inv.view(B,N,1,1,1,4,4).matmul(points).squeeze(-1)[...,:3]
 
         return points
 
@@ -218,7 +232,18 @@ class LSSTransform(nn.Module):
             x = x[0]
 
         BN, C, H, W = x.size()
-        img = x.view(int(BN/6), 6, C, H, W)
+        if 'camera_imgs' in batch_dict:
+            B, N = batch_dict['camera_imgs'].shape[:2]
+        elif 'lidar2image' in batch_dict:
+            B, N = batch_dict['lidar2image'].shape[:2]
+        else:
+            N = 6
+            B = int(BN / N)
+
+        if B * N != BN:
+            raise ValueError(f'Invalid image_fpn shape: BN={BN}, expected B*N={B*N} (B={B}, N={N})')
+
+        img = x.view(B, N, C, H, W)
         x = self.get_cam_feats(img)
         if self.accelerate and self.cache is not None:
             x = self.acc_bev_pool(x)

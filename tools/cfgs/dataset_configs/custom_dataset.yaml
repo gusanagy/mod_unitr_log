@@ -1,12 +1,16 @@
 DATASET: 'CustomDataset'
 DATA_PATH: '../data/custom'
+CLASS_NAMES: ['carga', 'estrutura', 'humano', 'maquina', 'navegavel', 'obstrucao']
 
 POINT_CLOUD_RANGE: [-75.2, -75.2, -2, 75.2, 75.2, 4]
 
 MAP_CLASS_TO_KITTI: {
-    'Vehicle': 'Car',
-    'Pedestrian': 'Pedestrian',
-    'Cyclist': 'Cyclist',
+    'carga': 'carga',
+    'estrutura': 'estrutura',
+    'humano': 'humano',
+    'maquina': 'maquina',
+    'navegavel': 'navegavel',
+    'obstrucao': 'obstrucao',
 }
 
 DATA_SPLIT: {
@@ -33,10 +37,10 @@ DATA_AUGMENTOR:
           DB_INFO_PATH:
               - custom_dbinfos_train.pkl
           PREPARE: {
-             filter_by_min_points: ['Vehicle:5', 'Pedestrian:5', 'Cyclist:5'],
+             filter_by_min_points: ['carga:5', 'estrutura:5', 'humano:5', 'maquina:5', 'navegavel:5', 'obstrucao:5'],
           }
 
-          SAMPLE_GROUPS: ['Vehicle:20', 'Pedestrian:15', 'Cyclist:15']
+          SAMPLE_GROUPS: ['carga:15', 'estrutura:15', 'humano:10', 'maquina:15', 'navegavel:15', 'obstrucao:15']
           NUM_POINT_FEATURES: 4
           DATABASE_WITH_FAKELIDAR: False
           REMOVE_EXTRA_WIDTH: [0.0, 0.0, 0.0]

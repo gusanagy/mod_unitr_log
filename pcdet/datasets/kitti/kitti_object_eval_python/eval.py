@@ -3,7 +3,37 @@ import io as sysio
 import numba
 import numpy as np
 
-from .rotate_iou import rotate_iou_gpu_eval
+try:
+    from .rotate_iou import rotate_iou_gpu_eval
+except Exception as e:
+    print(f'[kitti_eval] Falling back to CPU rotate IoU due to rotate_iou import failure: {e}')
+    from .rotate_iou_cpu import rotate_iou_gpu_eval
+
+
+DEFAULT_CLASS_NAMES = ['car', 'pedestrian', 'cyclist', 'van', 'person_sitting', 'truck']
+
+# [bbox, bev, 3d] IoU thresholds for KITTI-style AP blocks:
+# - strict: AP@0.70/0.50 profile in original KITTI code
+# - loose:  AP@0.50/0.25 profile in original KITTI code
+CLASS_IOU_THRESHOLDS = {
+    'car': {'strict': [0.7, 0.7, 0.7], 'loose': [0.7, 0.5, 0.5]},
+    'pedestrian': {'strict': [0.5, 0.5, 0.5], 'loose': [0.5, 0.25, 0.25]},
+    'cyclist': {'strict': [0.5, 0.5, 0.5], 'loose': [0.5, 0.25, 0.25]},
+    'van': {'strict': [0.7, 0.7, 0.7], 'loose': [0.5, 0.5, 0.5]},
+    'person_sitting': {'strict': [0.5, 0.5, 0.5], 'loose': [0.25, 0.25, 0.25]},
+    'truck': {'strict': [0.7, 0.7, 0.7], 'loose': [0.5, 0.5, 0.5]},
+}
+DEFAULT_CUSTOM_THRESHOLDS = {'strict': [0.5, 0.5, 0.5], 'loose': [0.5, 0.25, 0.25]}
+
+
+def _resolve_class_name(current_class):
+    if isinstance(current_class, str):
+        return current_class.lower()
+    if isinstance(current_class, (int, np.integer)):
+        idx = int(current_class)
+        if 0 <= idx < len(DEFAULT_CLASS_NAMES):
+            return DEFAULT_CLASS_NAMES[idx]
+    return str(current_class).lower()
 
 
 @numba.jit
@@ -28,12 +58,11 @@ def get_thresholds(scores: np.ndarray, num_gt, num_sample_pts=41):
 
 
 def clean_data(gt_anno, dt_anno, current_class, difficulty):
-    CLASS_NAMES = ['car', 'pedestrian', 'cyclist', 'van', 'person_sitting', 'truck']
     MIN_HEIGHT = [40, 25, 25]
     MAX_OCCLUSION = [0, 1, 2]
     MAX_TRUNCATION = [0.15, 0.3, 0.5]
     dc_bboxes, ignored_gt, ignored_dt = [], [], []
-    current_cls_name = CLASS_NAMES[current_class].lower()
+    current_cls_name = _resolve_class_name(current_class)
     num_gt = len(gt_anno["name"])
     num_dt = len(dt_anno["name"])
     num_valid_gt = 0
@@ -637,13 +666,6 @@ def do_coco_style_eval(gt_annos, dt_annos, current_classes, overlap_ranges,
 
 
 def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict=None):
-    overlap_0_7 = np.array([[0.7, 0.5, 0.5, 0.7,
-                             0.5, 0.7], [0.7, 0.5, 0.5, 0.7, 0.5, 0.7],
-                            [0.7, 0.5, 0.5, 0.7, 0.5, 0.7]])
-    overlap_0_5 = np.array([[0.7, 0.5, 0.5, 0.7,
-                             0.5, 0.5], [0.5, 0.25, 0.25, 0.5, 0.25, 0.5],
-                            [0.5, 0.25, 0.25, 0.5, 0.25, 0.5]])
-    min_overlaps = np.stack([overlap_0_7, overlap_0_5], axis=0)  # [2, 3, 5]
     class_to_name = {
         0: 'Car',
         1: 'Pedestrian',
@@ -652,17 +674,36 @@ def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict
         4: 'Person_sitting',
         5: 'Truck'
     }
-    name_to_class = {v: n for n, v in class_to_name.items()}
+    name_to_class = {v.lower(): n for n, v in class_to_name.items()}
     if not isinstance(current_classes, (list, tuple)):
         current_classes = [current_classes]
-    current_classes_int = []
+
+    resolved_classes = []
+    display_names = []
     for curcls in current_classes:
         if isinstance(curcls, str):
-            current_classes_int.append(name_to_class[curcls])
+            lower_name = curcls.lower()
+            if lower_name in name_to_class:
+                resolved_idx = name_to_class[lower_name]
+                resolved_classes.append(resolved_idx)
+                display_names.append(class_to_name[resolved_idx])
+            else:
+                resolved_classes.append(curcls)
+                display_names.append(curcls)
         else:
-            current_classes_int.append(curcls)
-    current_classes = current_classes_int
-    min_overlaps = min_overlaps[:, :, current_classes]
+            resolved_idx = int(curcls)
+            resolved_classes.append(resolved_idx)
+            display_names.append(class_to_name.get(resolved_idx, str(resolved_idx)))
+
+    # Build thresholds per requested class (supports custom class names).
+    # shape: [2(strict/loose), 3(metrics bbox/bev/3d), num_class]
+    min_overlaps = np.zeros((2, 3, len(resolved_classes)), dtype=np.float64)
+    for j, cls in enumerate(resolved_classes):
+        cls_name = _resolve_class_name(cls)
+        profile = CLASS_IOU_THRESHOLDS.get(cls_name, DEFAULT_CUSTOM_THRESHOLDS)
+        min_overlaps[0, :, j] = np.asarray(profile['strict'], dtype=np.float64)
+        min_overlaps[1, :, j] = np.asarray(profile['loose'], dtype=np.float64)
+
     result = ''
     # check whether alpha is valid
     compute_aos = False
@@ -672,15 +713,16 @@ def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict
                 compute_aos = True
             break
     mAPbbox, mAPbev, mAP3d, mAPaos, mAPbbox_R40, mAPbev_R40, mAP3d_R40, mAPaos_R40 = do_eval(
-        gt_annos, dt_annos, current_classes, min_overlaps, compute_aos, PR_detail_dict=PR_detail_dict)
+        gt_annos, dt_annos, resolved_classes, min_overlaps, compute_aos, PR_detail_dict=PR_detail_dict)
 
     ret_dict = {}
-    for j, curcls in enumerate(current_classes):
+    for j, curcls in enumerate(resolved_classes):
+        curcls_name = display_names[j]
         # mAP threshold array: [num_minoverlap, metric, class]
         # mAP result: [num_class, num_diff, num_minoverlap]
         for i in range(min_overlaps.shape[0]):
             result += print_str(
-                (f"{class_to_name[curcls]} "
+                (f"{curcls_name} "
                  "AP@{:.2f}, {:.2f}, {:.2f}:".format(*min_overlaps[i, :, j])))
             result += print_str((f"bbox AP:{mAPbbox[j, 0, i]:.4f}, "
                                  f"{mAPbbox[j, 1, i]:.4f}, "
@@ -702,7 +744,7 @@ def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict
                    # ret_dict['%s_aos/hard' % class_to_name[curcls]] = mAPaos[j, 2, 0]
 
             result += print_str(
-                (f"{class_to_name[curcls]} "
+                (f"{curcls_name} "
                  "AP_R40@{:.2f}, {:.2f}, {:.2f}:".format(*min_overlaps[i, :, j])))
             result += print_str((f"bbox AP:{mAPbbox_R40[j, 0, i]:.4f}, "
                                  f"{mAPbbox_R40[j, 1, i]:.4f}, "
@@ -718,9 +760,9 @@ def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict
                                      f"{mAPaos_R40[j, 1, i]:.2f}, "
                                      f"{mAPaos_R40[j, 2, i]:.2f}"))
                 if i == 0:
-                   ret_dict['%s_aos/easy_R40' % class_to_name[curcls]] = mAPaos_R40[j, 0, 0]
-                   ret_dict['%s_aos/moderate_R40' % class_to_name[curcls]] = mAPaos_R40[j, 1, 0]
-                   ret_dict['%s_aos/hard_R40' % class_to_name[curcls]] = mAPaos_R40[j, 2, 0]
+                   ret_dict['%s_aos/easy_R40' % curcls_name] = mAPaos_R40[j, 0, 0]
+                   ret_dict['%s_aos/moderate_R40' % curcls_name] = mAPaos_R40[j, 1, 0]
+                   ret_dict['%s_aos/hard_R40' % curcls_name] = mAPaos_R40[j, 2, 0]
 
             if i == 0:
                 # ret_dict['%s_3d/easy' % class_to_name[curcls]] = mAP3d[j, 0, 0]
@@ -733,15 +775,15 @@ def get_official_eval_result(gt_annos, dt_annos, current_classes, PR_detail_dict
                 # ret_dict['%s_image/moderate' % class_to_name[curcls]] = mAPbbox[j, 1, 0]
                 # ret_dict['%s_image/hard' % class_to_name[curcls]] = mAPbbox[j, 2, 0]
 
-                ret_dict['%s_3d/easy_R40' % class_to_name[curcls]] = mAP3d_R40[j, 0, 0]
-                ret_dict['%s_3d/moderate_R40' % class_to_name[curcls]] = mAP3d_R40[j, 1, 0]
-                ret_dict['%s_3d/hard_R40' % class_to_name[curcls]] = mAP3d_R40[j, 2, 0]
-                ret_dict['%s_bev/easy_R40' % class_to_name[curcls]] = mAPbev_R40[j, 0, 0]
-                ret_dict['%s_bev/moderate_R40' % class_to_name[curcls]] = mAPbev_R40[j, 1, 0]
-                ret_dict['%s_bev/hard_R40' % class_to_name[curcls]] = mAPbev_R40[j, 2, 0]
-                ret_dict['%s_image/easy_R40' % class_to_name[curcls]] = mAPbbox_R40[j, 0, 0]
-                ret_dict['%s_image/moderate_R40' % class_to_name[curcls]] = mAPbbox_R40[j, 1, 0]
-                ret_dict['%s_image/hard_R40' % class_to_name[curcls]] = mAPbbox_R40[j, 2, 0]
+                ret_dict['%s_3d/easy_R40' % curcls_name] = mAP3d_R40[j, 0, 0]
+                ret_dict['%s_3d/moderate_R40' % curcls_name] = mAP3d_R40[j, 1, 0]
+                ret_dict['%s_3d/hard_R40' % curcls_name] = mAP3d_R40[j, 2, 0]
+                ret_dict['%s_bev/easy_R40' % curcls_name] = mAPbev_R40[j, 0, 0]
+                ret_dict['%s_bev/moderate_R40' % curcls_name] = mAPbev_R40[j, 1, 0]
+                ret_dict['%s_bev/hard_R40' % curcls_name] = mAPbev_R40[j, 2, 0]
+                ret_dict['%s_image/easy_R40' % curcls_name] = mAPbbox_R40[j, 0, 0]
+                ret_dict['%s_image/moderate_R40' % curcls_name] = mAPbbox_R40[j, 1, 0]
+                ret_dict['%s_image/hard_R40' % curcls_name] = mAPbbox_R40[j, 2, 0]
 
     return result, ret_dict
 
